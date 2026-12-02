@@ -1,9 +1,10 @@
 
 """TFA.me library for Home Assistant: const.py."""
 
-# Short description of all stations & sensors
+# Short description of all stations & sensors with HA support
 DEVICE_MAPPING = {
     # Stations
+    "00": "Station 00: -", # station sends no own measurement value
     "01": "Station 01: T/H",
     "02": "Station 02: T/H",
     "03": "Station 03: T/H",
@@ -14,7 +15,6 @@ DEVICE_MAPPING = {
     "08": "Station 08: T/H",
     "09": "Station 09: T/H",
     "10": "Station 10: -", # station sends no own measurement value
-    "98": "Station 98: -", # station sends no own measurement value
     # Debug station ID
     "99": "Station 99: T/H/BP/CO2",
     # Sensors
@@ -38,6 +38,7 @@ TIMEOUT_FOR_120_MIN = 14430
 
 TIMEOUT_MAPPING = {
     # Stations
+    "00": TIMEOUT_FOR_5_MIN, # Just placeholder, no measurement values means no timeout
     "01": TIMEOUT_FOR_5_MIN,
     "02": TIMEOUT_FOR_5_MIN,
     "03": TIMEOUT_FOR_5_MIN,
@@ -48,7 +49,6 @@ TIMEOUT_MAPPING = {
     "08": TIMEOUT_FOR_5_MIN,
     "09": TIMEOUT_FOR_5_MIN,
     "10": TIMEOUT_FOR_5_MIN,
-    "98": TIMEOUT_FOR_5_MIN,
     # Debug station ID
     "99": TIMEOUT_FOR_5_MIN,
     # Sensors

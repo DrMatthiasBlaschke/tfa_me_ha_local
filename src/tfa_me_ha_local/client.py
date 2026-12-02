@@ -4,7 +4,7 @@
 import asyncio
 import json
 import logging
-import socket
+import time
 from typing import Any
 
 import aiohttp
@@ -67,54 +67,70 @@ class TFAmeClient:
             JSON data as a dictionary.
         """
         url = f"http://{self._host}/{self._path}"
-        if self._log_level >= 1:
-            # Show the URL to the device
-            msg: str = "Request URL '" + url + "'"
-            _LOGGER.info(msg)
 
-        # 
+        if self._log_level >= 1:
+            _LOGGER.info("Request URL '%s'", url)
+
         session: aiohttp.ClientSession | None = self._session
 
         try:
-             # Reuse provided session or create a new temporary one
+            # Reuse provided session or create a new one.
             if session is None:
                 session = aiohttp.ClientSession()
                 self._session = session
-     
+
             async with asyncio.timeout(self._timeout):
                 async with session.get(url) as resp:
                     if resp.status != 200:
                         raise TFAmeHTTPError(f"HTTP error: {resp.status}")
+
                     try:
                         data = await resp.json()
-                    except aiohttp.ContentTypeError as err:
-                        raise TFAmeJSONError(f"Invalid JSON response: {err}") from err
+                    except (aiohttp.ContentTypeError, ValueError) as err:
+                        raise TFAmeJSONError(
+                            f"Invalid JSON response: {err}"
+                        ) from err
+
+                    if not isinstance(data, dict):
+                        raise TFAmeJSONError(
+                            "JSON response must be a dictionary"
+                        )
 
                     if self._log_level >= 2:
                         _LOGGER.debug(
-                            "TFAmeClient received data:\n%s", json.dumps(data, indent=2)
+                            "TFAmeClient received data:\n%s",
+                            json.dumps(data, indent=2),
                         )
+
                     self._data = data
                     return data
 
         except asyncio.TimeoutError as err:
-            raise TFAmeTimeoutError("Request to TFA.me sation timed out") from err
-        except aiohttp.ClientConnectorError as err:
-            raise TFAmeConnectionError(f"Connection error: {err}") from err
-        except socket.gaierror as err:
-            raise TFAmeConnectionError(f"DNS resolution failed: {err}") from err
+            raise TFAmeTimeoutError(
+                "Request to TFA.me station timed out"
+            ) from err
+
+        except aiohttp.ClientError as err:
+            raise TFAmeConnectionError(
+                f"Connection error: {err}"
+            ) from err
+
         except TFAmeException:
-            # Re-raise any already wrapped TFAmeException
+            # Re-raise any already wrapped TFAmeException.
             raise
+
         except Exception as err:
-            raise TFAmeException(f"Unexpected error: {err}") from err
+            raise TFAmeException(
+                f"Unexpected error: {err}"
+            ) from err
+
         finally:
-            # Only close the session if we created it in this method
             if self._close_session and session is not None:
                 if self._log_level >= 1:
                     _LOGGER.debug("Close session")
 
                 await session.close()
+
 
     async def close(self) -> None:
         """Close open client session."""
@@ -139,7 +155,120 @@ class TFAmeClient:
 
     def parse_and_filter_json(
         self, json_data: dict[str, Any], valid_keys: list[str],
-    ) -> tuple[dict[str, dict[str, Any]], str, str]:
+    ) -> tuple[list[dict[str, Any]], str, str, int]:
+        """Parse and filter TFA.me station/gateway JSON data.
+
+        Args:
+            json_data: JSON data from station/gateway.
+            valid_keys: List of valid measurement keys.
+
+        Raises:
+            TFAmeJSONError: Invalid JSON data.
+
+        Returns:
+            filtered_sensors: Filtered list of sensors and measurements.
+            gateway_id: Gateway/station ID.
+            gateway_sw: Gateway/station software version.
+            ts_now: Current station UTC timestamp in seconds.
+                Falls back to the local system time if not provided.
+        """
+        filtered_sensors: list[dict[str, Any]] = []
+
+        try:
+            gateway_id = json_data["gateway_id"]
+
+            if not isinstance(gateway_id, str):
+                raise TypeError("gateway_id must be a string")
+
+            if len(gateway_id) != 9:
+                raise ValueError(
+                    "gateway_id must contain exactly 9 characters"
+                )
+
+            try:
+                int(gateway_id, 16)
+            except ValueError as err:
+                raise ValueError(
+                    "gateway_id must be hexadecimal"
+                ) from err
+
+            if int(gateway_id[:2], 16) >= 0xA0:
+                raise ValueError(
+                    "first two characters of gateway_id must be below A0"
+                )
+
+            gateway_id = gateway_id.lower()
+
+            sensors = json_data["sensors"]
+            if not isinstance(sensors, list):
+                raise TypeError("sensors must be a list")
+
+            gateway_sw = str(json_data.get("gateway_sw", "?"))
+            ts_now = int(json_data.get("ts_now", time.time()))
+
+            for sensor in sensors:
+                sensor_id = sensor["sensor_id"]
+                measurements = sensor.get("measurements", {})
+                filtered_measurements: dict[str, Any] = {}
+
+                for m_name, values in measurements.items():
+                    if m_name not in valid_keys:
+                        continue
+
+                    filtered_measurements[m_name] = {
+                        "value": values["value"],
+                        "unit": values["unit"],
+                    }
+
+                # Wind direction: calculate degrees only if not
+                # provided by the station.
+                if (
+                    "wind_direction_deg" in valid_keys
+                    and "wind_direction_deg" not in measurements
+                    and "wind_direction" in measurements
+                ):
+                    filtered_measurements["wind_direction_deg"] = {
+                        "value": round(
+                            float(
+                                measurements["wind_direction"]["value"]
+                            ) * 22.5,
+                            1,
+                        ),
+                        "unit": "°",
+                    }
+
+                # Rain: provide additional rain measurements.
+                if "rain" in measurements:
+                    for rain_key in (
+                        "rain_rel",
+                        "rain_1_hour",
+                        "rain_24_hours",
+                    ):
+                        if rain_key in valid_keys:
+                            filtered_measurements[rain_key] = {
+                                "value": measurements["rain"]["value"],
+                                "unit": measurements["rain"]["unit"],
+                                "reset_rain": False,
+                            }
+
+                if filtered_measurements:
+                    filtered_sensors.append({
+                        "sensor_id": sensor_id,
+                        "ts": sensor["ts"],
+                        "measurements": filtered_measurements,
+                    })
+
+        except Exception as err:
+            raise TFAmeJSONError(
+                f"Invalid JSON response: {err}"
+            ) from err
+
+        return filtered_sensors, gateway_id, gateway_sw, ts_now
+
+
+    def parse_and_filter_json_legacy(
+        self, json_data: dict[str, Any], valid_keys: list[str],
+    ) -> tuple[dict[str, dict[str, Any]], str, str, int]:
         """Parse a TFA.me station/gateway JSON dictionary to get TFAmeCoordinatorData values for coordinator.
 
         Args:
@@ -153,6 +282,7 @@ class TFAmeClient:
             filtered_list: Filtered entity list
             gateway_id: Gateway/station ID
             gateway_sw: Gateway/station SW number
+            ts_now: Current station UTC timestamp in seconds. Falls back to the local system time if not provided by the station.
         """
 
         filtered_list: dict[
@@ -182,16 +312,19 @@ class TFAmeClient:
                 raise TypeError("sensors must be a list")
 
             gateway_sw = str(json_data.get("gateway_sw", "?"))
+            ts_now = int(json_data.get("ts_now", time.time()))
+
 
             for sensor in sensors:
                 sensor_id = sensor["sensor_id"]
+                measurements = sensor.get("measurements", {})
 
-                for m_name, values in sensor.get("measurements", {}).items():
+                for m_name, values in measurements.items():
                     # if measurement_in_list(s = m_name, m_list = valid_keys):
                     if m_name in valid_keys:
                         # Unique ID build of "unique station/gateway ID" & "unique sensor ID"  & measurement name
                         # (IDs set while production process)
-                        unique_id = f"sensor.{gateway_id}_{sensor_id}_{m_name}"
+                        unique_id = f"{gateway_id}_{sensor_id}_{m_name}"
 
                         # Minimum base data for all entities: value, unit, ts (timestamp)
                         base = {
@@ -202,8 +335,8 @@ class TFAmeClient:
                         filtered_list[unique_id] = base
 
                         # Special cases
-                        # Wind direction: create extra entity for degrees
-                        if m_name == "wind_direction" and "wind_direction_deg" in valid_keys:
+                        # Wind direction: calculate degrees only if not provided by the station.
+                        if (m_name == "wind_direction" and "wind_direction_deg" in valid_keys  and "wind_direction_deg" not in measurements):
                             deg_id = f"{unique_id}_deg"
                             filtered_list[deg_id] = {
                                 **base,
@@ -237,7 +370,7 @@ class TFAmeClient:
         except Exception as err:
             raise TFAmeJSONError(f"Invalid JSON response: {err}") from err
         else:
-            return filtered_list, gateway_id, gateway_sw
+            return filtered_list, gateway_id, gateway_sw, ts_now
 
 
     def get_device_description(self, serial: str) -> str:
