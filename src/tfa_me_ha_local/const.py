@@ -25,6 +25,7 @@ DEVICE_MAPPING = {
     "A4": "Sensor Prof. A4: T/H/TP",
     "A5": "Sensor A5: T",
     "A6": "Sensor Prof. A6: T/H",
+    "A7": "Water sensor",
 }
 
 
@@ -59,4 +60,5 @@ TIMEOUT_MAPPING = {
     "A4": TIMEOUT_FOR_1_MIN,  # Sensor Prof. A4: T/H/TP
     "A5": TIMEOUT_FOR_5_MIN,  # Sensor A5: T
     "A6": TIMEOUT_FOR_1_MIN,  # Sensor Prof. A6: T/H
+    "A7": TIMEOUT_FOR_120_MIN,  # Sensor A7: Water contact
 }
